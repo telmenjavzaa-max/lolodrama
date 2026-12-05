@@ -245,6 +245,9 @@ dialog::backdrop { background: #000c; backdrop-filter: blur(4px); }
 .actions { display: flex; gap: 10px; flex-wrap: wrap; }
 .player { aspect-ratio: 16 / 9; width: 100%; background: #000; border-bottom: 1px solid var(--line); }
 .player iframe, .player #kp, .player #kp iframe { width: 100%; height: 100%; border: 0; display: block; }
+.player { position: relative; }
+.p-msg { position: absolute; inset: 0; display: grid; place-content: center; gap: 10px; text-align: center; padding: 16px; color: #fff; font-size: 14px; background: #000c; z-index: 2; }
+.p-msg .btn { justify-self: center; }
 .now-playing { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 24px; border-bottom: 1px solid var(--line); font-size: 14px; }
 .now-playing b { font-weight: 600; }
 .seasons { display: flex; gap: 8px; flex-wrap: wrap; }
@@ -939,8 +942,21 @@ footer .fine { grid-column: 1 / -1; border-top: 1px solid var(--line); padding-t
       box.innerHTML = `<div id="kp"></div>`;
       const player = await factory.create("kp", { url: src, size: { width: "100%", height: "100%" }, behavior: { autoPlay: true, localStorage: false }, ui: wm ? { watermark: { text: wm, mode: "random", scale: 0.6 } } : {} });
       const k = state.kp = { player, movieId: m.id, epId, last: 0, dur: 0, pos: 0, isLast, trailer: !!playing.trailer };
-      if (playing.trailer) return;
       const E = player.Events || {};
+      // Тоглуулагч 15 секундэд ачаалагдахгүй бол хоосон хар дэлгэц үлдээхгүй — дахин оролдох товч гаргана
+      let ready = false;
+      const markReady = () => { ready = true; box.querySelector(".p-msg")?.remove(); };
+      player.on(E.Ready || "ready", markReady); player.on(E.Playing || "playing", markReady); player.on(E.Loaded || "loaded", markReady);
+      const showRetry = (txt) => {
+        if (!document.getElementById("playerBox") || box.querySelector(".p-msg")) return;
+        const d = document.createElement("div"); d.className = "p-msg";
+        d.innerHTML = `<div>${txt}</div><button class="btn primary" type="button">↻ Дахин ачаалах</button><div style="font-size:12px;opacity:.75">Болохгүй бол Chrome-оо шинэчлээд, интернэтээ шалгаарай</div>`;
+        d.querySelector("button").onclick = async () => { await stopPlayer(); mountPlayer(m, playing); };
+        box.appendChild(d);
+      };
+      setTimeout(() => { if (!ready && state.kp === k) showRetry("Видео ачаалахад удаж байна"); }, 15000);
+      player.on(E.Error || "error", () => { if (state.kp === k) showRetry("Видео тоглуулахад алдаа гарлаа"); });
+      if (playing.trailer) return;
       let seeked = false;
       player.on(E.Loaded || "loaded", async () => { if (seeked) return; seeked = true; try { k.dur = await player.getDuration(); } catch {} if (start && (!k.dur || start < k.dur - 60)) { try { await player.seekTo(start); } catch {} } });
       player.on(E.TimeUpdate || "timeupdate", (ev) => { const t = ev?.data?.currentTime; if (!(t >= 0)) return; k.pos = t; if (Date.now() - k.last > 15000) { k.last = Date.now(); saveProgress(m.id, epId, t, k.dur, isLast); } });
