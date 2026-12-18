@@ -576,7 +576,7 @@ footer .fine { grid-column: 1 / -1; border-top: 1px solid var(--line); padding-t
 <dialog id="iabDlg" aria-labelledby="iabTitle">
   <div class="mob"><div class="mob-ic"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3.5"/><path d="M12 8.5h8.5M8.97 13.75 4.7 6.4M15.03 13.75l-4.27 7.2"/></svg></div>
     <h2 id="iabTitle">Chrome-оор нээж үзнэ үү</h2>
-    <p>Facebook / Messenger дотроос кино тоглохгүй. Доорх товчийг дарж <b>Chrome</b>-оор нээгээд, ижил бүртгэлээрээ нэвтэрч үзээрэй.</p>
+    <p>Facebook / Messenger дотроос кино тоглохгүй. Төлбөр төлөх, кино үзэхийг <b>Chrome</b> дээр хийнэ. Доорх товчийг дарвал Chrome нээгдэж, таны бүртгэл автоматаар нэвтэрнэ.</p>
     <a class="btn" id="iabGo" href="#">Chrome-оор нээх</a>
     <p style="font-size:13px;opacity:.75;margin-top:12px">Нээгдэхгүй бол баруун дээд буланд байгаа <b>⋮</b> → <b>“Open in Chrome / Хөтчөөр нээх”</b>-ийг дарна уу.</p>
     <button class="btn" id="iabOk" style="margin-top:6px;background:transparent;border:1px solid rgba(255,255,255,.25)">Хаах</button></div>
@@ -593,6 +593,9 @@ footer .fine { grid-column: 1 / -1; border-top: 1px solid var(--line); padding-t
 (() => {
   const cfg = window.KINO_CONFIG || {};
   let sb = null;
+  // Chrome руу шилжүүлсэн нэвтрэлтийн нэг удаагийн код (?h=) — Pixel URL-ийг уншихаас өмнө хаягаас арилгана
+  let handoffCode = null;
+  try { const u0 = new URL(location.href); handoffCode = u0.searchParams.get("h"); if (handoffCode) { u0.searchParams.delete("h"); history.replaceState(null, "", u0.pathname + u0.search + u0.hash); } } catch {}
   try { if (cfg.SUPABASE_URL && cfg.SUPABASE_ANON_KEY && window.supabase) sb = window.supabase.createClient(cfg.SUPABASE_URL, cfg.SUPABASE_ANON_KEY); } catch (e) { console.warn(e); }
 
   // ---------- Meta Pixel (тохируулсан бол) ----------
@@ -976,13 +979,23 @@ footer .fine { grid-column: 1 / -1; border-top: 1px solid var(--line); padding-t
   const isMobileDevice = () => /Android|iPhone|iPad|iPod|Mobile|Opera Mini|IEMobile/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent));
   // Android дээрх Facebook/Instagram/Messenger зэрэг апп доторх хөтөч DRM (Widevine)-г дэмждэггүй → Chrome-оор нээлгэнэ.
   const isAndroidInApp = () => /Android/i.test(navigator.userAgent) && /FBAN|FBAV|FB_IAB|FBIOS|Instagram|Messenger|Line\/|KAKAOTALK|TikTok|musical_ly|Snapchat|; wv\)/i.test(navigator.userAgent);
+  const chromeIntent = (u) => "intent://" + u.host + u.pathname + u.search + "#Intent;scheme=https;package=com.android.chrome;S.browser_fallback_url=" + encodeURIComponent(u.href) + ";end";
+  let iabHandoff = false;
   function inAppBlocked(movieId) {
     if (!isAndroidInApp()) return false;
-    const u = new URL(location.href); u.search = "?m=" + movieId; u.hash = "";
-    $("#iabGo").href = "intent://" + u.host + u.pathname + u.search + "#Intent;scheme=https;package=com.android.chrome;S.browser_fallback_url=" + encodeURIComponent(u.href) + ";end";
+    const u = new URL(location.href); u.search = movieId ? "?m=" + movieId : ""; u.hash = "";
+    $("#iabGo").href = chromeIntent(u); iabHandoff = false;
+    // Нэвтэрсэн бол Chrome-д ижил бүртгэлээр автоматаар нэвтрүүлэх нэг удаагийн код
+    if (state.user && sb) sb.auth.getSession().then(async ({ data }) => {
+      const rt = data.session?.refresh_token; if (!rt) return;
+      const r = await sb.rpc("create_handoff", { _rt: rt });
+      if (r.data) { u.searchParams.set("h", r.data); $("#iabGo").href = chromeIntent(u); iabHandoff = true; }
+    }).catch(() => {});
     const d = $("#iabDlg"); if (!d.open) d.showModal();
     return true;
   }
+  // Chrome руу шилжсэний дараа энэ хөтчийн нэвтрэлтийг зөвхөн энд (local) гаргана — нэг токеныг хоёр хөтөч зэрэг ашиглахгүй
+  $("#iabGo").addEventListener("click", () => { if (iabHandoff) setTimeout(() => sb.auth.signOut({ scope: "local" }).catch(() => {}), 1500); });
   $("#iabOk").addEventListener("click", () => $("#iabDlg").close());
   function desktopBlocked(movieId) {
     if (inAppBlocked(movieId)) return true;
@@ -1080,6 +1093,7 @@ footer .fine { grid-column: 1 / -1; border-top: 1px solid var(--line); padding-t
       <div class="pk-grid">${adultPlans().map((p) => pkCard(p, movieId)).join("")}</div>` : "";
   const soonNote = PAY ? "" : `<div class="soon-box">Төлбөрийн систем удахгүй нээгдэнэ. Тун удахгүй QPay-ээр төлөөд үзэх боломжтой болно.</div>`;
   function openPaywall(m) {
+    if (inAppBlocked(m.id)) return;
     stopPolling();
     const rent = rentPlan(), rentPrice = m.rent_price || rent?.amount;
     $("#payBody").innerHTML = `<h2 id="pTitle">${esc(m.title)} үзэх</h2>
@@ -1093,6 +1107,7 @@ footer .fine { grid-column: 1 / -1; border-top: 1px solid var(--line); padding-t
     if (!$("#payDlg").open) $("#payDlg").showModal();
   }
   function openSubPaywall() {
+    if (inAppBlocked(0)) return;
     $("#menu").hidden = true;
     if (PAY && !state.user) { openAuth("Багц авахын тулд эхлээд нэвтэрнэ үү."); return; }
     stopPolling();
@@ -1298,6 +1313,9 @@ footer .fine { grid-column: 1 / -1; border-top: 1px solid var(--line); padding-t
   (async () => {
     render(); startHero();
     if (!sb) { hideSplash(); return; }
+    if (handoffCode && /^[0-9a-f]{20,64}$/.test(handoffCode)) {
+      try { const r = await sb.rpc("redeem_handoff", { _code: handoffCode }); if (r.data) await sb.auth.refreshSession({ refresh_token: r.data }); } catch (e) { console.warn("handoff", e); }
+    }
     [state.movies] = await Promise.all([loadMovies(), loadPlans()]);
     const { data } = await sb.auth.getSession();
     await onUser(data.session?.user || null);
